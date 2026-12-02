@@ -78,7 +78,6 @@
     <string name="folder_filter_clear">取消資料夾篩選</string>
     <string name="title_filter_hint">依標題篩選</string>
     <string name="no_match">沒有符合的項目</string>
-    <string name="removed_mark">【已刪除】%1$s</string>
     <string name="confirm_title">%1$s（%2$d 項）</string>
     <string name="confirm_body">將對所選項目執行，確定嗎？</string>
     <string name="folder_filter_title">依資料夾篩選</string>
@@ -161,4 +160,11 @@
     <plurals name="ago_years">
         <item quantity="other">%1$d年前</item>
     </plurals>
+    <string name="set_section_storage">儲存與媒體庫</string>
+    <string name="set_section_privacy">隱私與顯示</string>
+    <string name="set_section_about">關於</string>
+    <string name="empty_list">找不到貼文</string>
+    <string name="comments_empty">尚無留言</string>
+    <string name="removed_badge">已刪除</string>
+    <string name="search_empty_hint">輸入關鍵字或投稿者名稱，需要時可依性別篩選</string>
 </resources>

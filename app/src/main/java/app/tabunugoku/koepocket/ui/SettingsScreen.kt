@@ -13,12 +13,19 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import app.tabunugoku.koepocket.KoeKoeApp
 import app.tabunugoku.koepocket.data.FileStore
@@ -58,112 +65,146 @@ fun SettingsScreen(app: KoeKoeApp, onBack: () -> Unit, onLegal: () -> Unit) {
         }
     }
 
-    Column(Modifier.fillMaxSize().navigationBarsPadding()) {
+    Column(Modifier.fillMaxSize()) {
         BrandTopBar(stringResource(R.string.settings), onBack = onBack)
-        Column(Modifier.verticalScroll(rememberScrollState())) {
-            LanguageSetting()
-            HorizontalDivider()
-            SettingSwitch(
-                title = stringResource(R.string.set_auto_dl_title),
-                description = stringResource(R.string.set_auto_dl_desc),
-                checked = autoDownload,
-            ) { autoDownload = it; settings.autoDownloadOnFavorite = it }
-            HorizontalDivider()
-            SettingSwitch(
-                title = stringResource(R.string.set_sync_title),
-                description = stringResource(R.string.set_sync_desc),
-                checked = syncFolders,
-            ) {
-                syncFolders = it
-                settings.syncFolders = it
-                if (it) scope.launch { app.library.syncDownloadsFromFavorites() }
-            }
-            HorizontalDivider()
-            Column(Modifier.fillMaxWidth().padding(16.dp)) {
-                Text(stringResource(R.string.set_dl_dir), style = MaterialTheme.typography.bodyLarge)
-                Text(
-                    FileStore.displayName(ctx, treeUri),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.padding(top = 4.dp),
-                )
-                Text(
-                    stringResource(R.string.set_dl_dir_note),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 4.dp),
-                )
-                Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = { picker.launch(null) }) { Text(stringResource(R.string.choose_folder)) }
-                    if (treeUri != null) OutlinedButton(onClick = {
-                        val old = treeUri
-                        scope.launch { releaseTreeIfUnused(app, ctx, old) }
-                        settings.downloadTreeUri = null
-                        treeUri = null
-                    }) {
-                        Text(stringResource(R.string.reset_default))
+        Column(Modifier.weight(1f).imePadding().verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
+            SettingsSection(stringResource(R.string.set_section_storage)) {
+                SettingSwitch(
+                    title = stringResource(R.string.set_auto_dl_title),
+                    description = stringResource(R.string.set_auto_dl_desc),
+                    checked = autoDownload,
+                ) { autoDownload = it; settings.autoDownloadOnFavorite = it }
+                SettingsDivider()
+                SettingSwitch(
+                    title = stringResource(R.string.set_sync_title),
+                    description = stringResource(R.string.set_sync_desc),
+                    checked = syncFolders,
+                ) {
+                    syncFolders = it
+                    settings.syncFolders = it
+                    if (it) scope.launch { app.library.syncDownloadsFromFavorites() }
+                }
+                SettingsDivider()
+                Column(Modifier.fillMaxWidth().padding(16.dp)) {
+                    Text(stringResource(R.string.set_dl_dir), style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        FileStore.displayName(ctx, treeUri),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                    Text(
+                        stringResource(R.string.set_dl_dir_note),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                    Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilledTonalButton(onClick = { picker.launch(null) }) { Text(stringResource(R.string.choose_folder)) }
+                        if (treeUri != null) OutlinedButton(onClick = {
+                            val old = treeUri
+                            scope.launch { releaseTreeIfUnused(app, ctx, old) }
+                            settings.downloadTreeUri = null
+                            treeUri = null
+                        }) {
+                            Text(stringResource(R.string.reset_default))
+                        }
                     }
                 }
             }
-            HorizontalDivider()
-            SettingSwitch(
-                title = stringResource(R.string.set_disguise_title),
-                description = stringResource(R.string.set_disguise_desc),
-                checked = disguise,
-            ) { disguise = it; settings.disguiseEnabled = it }
-            if (disguise) {
-                OutlinedTextField(
-                    value = disguiseApp,
-                    onValueChange = { disguiseApp = it; settings.disguiseAppName = it },
-                    label = { Text(stringResource(R.string.disguise_app_label)) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                )
-                OutlinedTextField(
-                    value = disguiseTitle,
-                    onValueChange = { disguiseTitle = it; settings.disguiseTitle = it },
-                    label = { Text(stringResource(R.string.disguise_title_label)) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                )
-            }
-            HorizontalDivider()
-            SettingSwitch(
-                title = stringResource(R.string.set_secure_title),
-                description = stringResource(R.string.set_secure_desc),
-                checked = secure,
-            ) {
-                secure = it
-                settings.secureScreen = it
-                ctx.findActivity()?.let { a -> setSecureScreen(a, it) }
-            }
-            HorizontalDivider()
-            Column(Modifier.fillMaxWidth().padding(16.dp)) {
-                Text(stringResource(R.string.set_cache), style = MaterialTheme.typography.bodyLarge)
-                Text(
-                    stringResource(R.string.set_cache_desc),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 4.dp),
-                )
-                Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedButton(onClick = {
-                        scope.launch {
-                            withContext(Dispatchers.IO) { runCatching { app.api.client.cache?.evictAll() } }
-                            cacheCleared = true
-                        }
-                    }) { Text(stringResource(R.string.clear_cache)) }
-                    if (cacheCleared) Text(stringResource(R.string.cache_cleared), style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(start = 12.dp))
+
+            SettingsSection(stringResource(R.string.set_section_privacy)) {
+                SettingSwitch(
+                    title = stringResource(R.string.set_disguise_title),
+                    description = stringResource(R.string.set_disguise_desc),
+                    checked = disguise,
+                ) { disguise = it; settings.disguiseEnabled = it }
+                if (disguise) {
+                    Column(
+                        Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedTextField(
+                            value = disguiseApp,
+                            onValueChange = { disguiseApp = it; settings.disguiseAppName = it },
+                            label = { Text(stringResource(R.string.disguise_app_label)) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedTextField(
+                            value = disguiseTitle,
+                            onValueChange = { disguiseTitle = it; settings.disguiseTitle = it },
+                            label = { Text(stringResource(R.string.disguise_title_label)) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+                SettingsDivider()
+                SettingSwitch(
+                    title = stringResource(R.string.set_secure_title),
+                    description = stringResource(R.string.set_secure_desc),
+                    checked = secure,
+                ) {
+                    secure = it
+                    settings.secureScreen = it
+                    ctx.findActivity()?.let { a -> setSecureScreen(a, it) }
+                }
+                SettingsDivider()
+                LanguageSetting()
+                SettingsDivider()
+                Column(Modifier.fillMaxWidth().padding(16.dp)) {
+                    Text(stringResource(R.string.set_cache), style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        stringResource(R.string.set_cache_desc),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                    Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedButton(onClick = {
+                            scope.launch {
+                                withContext(Dispatchers.IO) { runCatching { app.api.client.cache?.evictAll() } }
+                                cacheCleared = true
+                            }
+                        }) { Text(stringResource(R.string.clear_cache)) }
+                        if (cacheCleared) Text(stringResource(R.string.cache_cleared), style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(start = 12.dp))
+                    }
                 }
             }
-            HorizontalDivider()
-            Text(
-                stringResource(R.string.legal_link),
-                style = MaterialTheme.typography.bodyLarge,
-                modifier = Modifier.fillMaxWidth().clickable(onClick = onLegal).padding(16.dp),
-            )
+
+            SettingsSection(stringResource(R.string.set_section_about)) {
+                NavigationRow(stringResource(R.string.legal_link), onClick = onLegal)
+            }
         }
     }
+}
+
+/** 設定の 1 グループ。見出しと、その下の面 (サーフェス) にまとめた項目。 */
+@Composable
+private fun SettingsSection(title: String, content: @Composable ColumnScope.() -> Unit) {
+    Text(
+        title,
+        style = MaterialTheme.typography.labelLarge,
+        color = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.padding(start = 20.dp, top = 16.dp, bottom = 6.dp),
+    )
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+    ) {
+        Column(content = content)
+    }
+}
+
+/** グループ内の区切り線。左右を空けたインセットの細線。 */
+@Composable
+private fun SettingsDivider() {
+    HorizontalDivider(
+        modifier = Modifier.padding(horizontal = 16.dp),
+        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+    )
 }
 
 /** 表示言語の選択。選ぶとすぐに画面が切り替わる (端末の言語設定は変えない)。 */
@@ -173,19 +214,24 @@ private fun LanguageSetting() {
     val current = AppLanguage.current()
     val systemLabel = stringResource(R.string.lang_system)
     val label = { l: AppLanguage -> l.nativeName ?: systemLabel }
-    Column(Modifier.fillMaxWidth().clickable { open = true }.padding(16.dp)) {
-        Text(stringResource(R.string.set_language), style = MaterialTheme.typography.bodyLarge)
-        Text(label(current), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 4.dp))
-    }
+    NavigationRow(
+        title = stringResource(R.string.set_language),
+        subtitle = label(current),
+        onClick = { open = true },
+    )
     if (open) {
         AlertDialog(
             onDismissRequest = { open = false },
             title = { Text(stringResource(R.string.set_language)) },
             text = {
-                Column {
+                Column(Modifier.verticalScroll(rememberScrollState()).selectableGroup()) {
                     AppLanguage.entries.forEach { l ->
                         Row(
-                            Modifier.fillMaxWidth().clickable { open = false; if (l != current) AppLanguage.apply(l) }.padding(vertical = 4.dp),
+                            Modifier.fillMaxWidth().heightIn(min = 48.dp).selectable(
+                                selected = l == current,
+                                role = Role.RadioButton,
+                                onClick = { open = false; if (l != current) AppLanguage.apply(l) },
+                            ),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             RadioButton(selected = l == current, onClick = null)
@@ -199,14 +245,40 @@ private fun LanguageSetting() {
     }
 }
 
+/** 行全体をタップできる、次の画面 / 設定へ進む行。末尾に ＞ のシェブロンを付ける。 */
+@Composable
+private fun NavigationRow(title: String, subtitle: String? = null, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge)
+            if (subtitle != null) Text(
+                subtitle,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(top = 4.dp),
+            )
+        }
+        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+/** 行のどこをタップしても切り替わるスイッチ項目。 */
 @Composable
 private fun SettingSwitch(title: String, description: String, checked: Boolean, onChange: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(
+        Modifier.fillMaxWidth()
+            .toggleable(value = checked, role = Role.Switch, onValueChange = onChange)
+            .padding(16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         Column(Modifier.weight(1f).padding(end = 12.dp)) {
             Text(title, style = MaterialTheme.typography.bodyLarge)
             Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        Switch(checked = checked, onCheckedChange = onChange)
+        Switch(checked = checked, onCheckedChange = null)
     }
 }
 

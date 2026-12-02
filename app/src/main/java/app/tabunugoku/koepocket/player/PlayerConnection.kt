@@ -15,7 +15,13 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import app.tabunugoku.koepocket.R
 
-data class PlayerState(val currentId: Long? = null, val title: String = "", val isPlaying: Boolean = false)
+/** [syncTick] は、再生位置が外から変わった (シーク・項目の切り替え等) たびに増える。画面側はこれを見て位置を読み直す。 */
+data class PlayerState(
+    val currentId: Long? = null,
+    val title: String = "",
+    val isPlaying: Boolean = false,
+    val syncTick: Long = 0,
+)
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class PlayerConnection(private val ctx: Context) {
@@ -28,6 +34,7 @@ class PlayerConnection(private val ctx: Context) {
     private var pending: (() -> Unit)? = null
     /** 保存したファイルで再生を始めたときの、開けなかった場合に切り替える配信の項目。 */
     private var fallback: MediaItem? = null
+    private var syncTick = 0L
 
     init { connect() }
 
@@ -58,6 +65,10 @@ class PlayerConnection(private val ctx: Context) {
             controller = c
             c.addListener(object : Player.Listener {
                 override fun onEvents(player: Player, events: Player.Events) = sync(player)
+                override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) = bump(c)
+                override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) = bump(c)
+                override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) = bump(c)
+                override fun onPlaybackStateChanged(playbackState: Int) = bump(c)
                 override fun onPlayerError(error: PlaybackException) {
                     // 保存したファイルが開けないときは、一度だけ配信 (ネット) からの再生に切り替える
                     val f = fallback
@@ -82,7 +93,14 @@ class PlayerConnection(private val ctx: Context) {
             item?.mediaId?.toLongOrNull(),
             item?.mediaMetadata?.title?.toString().orEmpty(),
             p.isPlaying,
+            syncTick,
         )
+    }
+
+    /** 再生位置が外から変わったことを、画面へ知らせる。 */
+    private fun bump(p: Player) {
+        syncTick++
+        sync(p)
     }
 
     private fun mediaItem(id: Long, title: String, uri: String) = MediaItem.Builder()
@@ -115,7 +133,11 @@ class PlayerConnection(private val ctx: Context) {
 
     fun pause() { controller?.pause() }
     fun resume() { controller?.play() }
-    fun seekTo(ms: Long) { controller?.seekTo(ms) }
+    fun seekTo(ms: Long) {
+        val c = controller ?: return
+        c.seekTo(ms)
+        bump(c)
+    }
     fun positionMs(): Long = controller?.currentPosition ?: 0
     fun durationMs(): Long = controller?.duration?.takeIf { it > 0 } ?: 0
 }

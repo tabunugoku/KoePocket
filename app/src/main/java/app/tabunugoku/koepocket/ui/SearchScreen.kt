@@ -10,7 +10,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -19,6 +18,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import app.tabunugoku.koepocket.KoeKoeApp
 import app.tabunugoku.koepocket.data.KoeKoeApi
@@ -39,6 +39,9 @@ fun SearchScreen(app: KoeKoeApp, onOpen: (Long) -> Unit) {
     var genderBits by rememberSaveable { mutableIntStateOf(0) }
     var history by remember { mutableStateOf(app.history.get(HISTORY_SCOPE)) }
     val keyboard = LocalSoftwareKeyboardController.current
+    // 履歴の一覧も、タブの再タップで先頭へ戻す
+    val historyScroll = rememberScrollState()
+    ScrollToTopOnReselect(TabRoutes.SEARCH, historyScroll)
     val search: (String) -> Unit = { q ->
         input = q
         submitted = q.trim()
@@ -47,26 +50,20 @@ fun SearchScreen(app: KoeKoeApp, onOpen: (Long) -> Unit) {
     }
     val selected = SearchGender.entries.filter { genderBits and (1 shl it.ordinal) != 0 }
 
-    Column(Modifier.fillMaxSize()) {
+    Column(Modifier.fillMaxSize().imePadding()) {
         BrandTopBar(stringResource(R.string.tab_search))
-        OutlinedTextField(
+        M3SearchField(
             value = input,
             onValueChange = { input = it },
-            placeholder = { Text(stringResource(R.string.keyword_hint)) },
-            singleLine = true,
-            leadingIcon = { Icon(Icons.Filled.Search, null) },
-            trailingIcon = {
-                if (input.isNotEmpty()) IconButton(onClick = { input = ""; submitted = "" }) {
-                    Icon(Icons.Filled.Clear, stringResource(R.string.clear))
-                }
-            },
+            placeholder = stringResource(R.string.keyword_hint),
+            onClear = { input = ""; submitted = "" },
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
             keyboardActions = KeyboardActions(onSearch = { search(input) }),
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
         )
         // 性別 (複数選択可)。検索結果をこの性別だけに絞る
         FlowRow(
-            Modifier.padding(horizontal = 12.dp),
+            Modifier.padding(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             SearchGender.entries.forEach { gnd ->
@@ -84,10 +81,26 @@ fun SearchScreen(app: KoeKoeApp, onOpen: (Long) -> Unit) {
         Spacer(Modifier.height(4.dp))
 
         if (submitted.isEmpty()) {
-            Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())) {
+            Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(historyScroll)) {
                 if (history.isEmpty()) {
-                    Box(Modifier.fillMaxWidth().padding(top = 48.dp), contentAlignment = Alignment.Center) {
-                        Text(stringResource(R.string.search_prompt))
+                    Column(
+                        Modifier.fillMaxWidth().padding(top = 48.dp, start = 24.dp, end = 24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            Icons.Filled.Search,
+                            null,
+                            modifier = Modifier.size(40.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(stringResource(R.string.search_prompt), style = MaterialTheme.typography.titleSmall, textAlign = TextAlign.Center)
+                        Text(
+                            stringResource(R.string.search_empty_hint),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                        )
                     }
                 } else {
                     HistoryList(
