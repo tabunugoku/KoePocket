@@ -10,12 +10,20 @@ import androidx.core.app.NotificationCompat
 import androidx.work.*
 import app.tabunugoku.koepocket.KoeKoeApp
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.job
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.coroutineContext
+import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.io.IOException
+import java.io.OutputStream
+import java.util.concurrent.atomic.AtomicBoolean
 
 class DownloadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
     override suspend fun doWork(): Result {
@@ -38,62 +46,23 @@ class DownloadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(c
             return Result.failure()
         }
         try {
-            withContext(Dispatchers.IO) {
-                val call = app.api.audioClient.newCall(Request.Builder().url(detail.audioUrl).build())
-                // 停止・キャンセルされたら、読み込み待ちの通信も止める
-                val onStop = coroutineContext.job.invokeOnCompletion { if (it != null) call.cancel() }
-                try {
-                    call.execute().use { res ->
-                        if (!res.isSuccessful) error("HTTP ${res.code}")
-                        val body = res.body
-                        val total = body.contentLength()
-                        var done = 0L
-                        var lastPct = -1
-                        val buf = ByteArray(32 * 1024)
-                        body.byteStream().use { input ->
-                            target.out.use { out ->
-                                while (true) {
-                                    ensureActive()
-                                    val n = input.read(buf)
-                                    if (n < 0) break
-                                    out.write(buf, 0, n)
-                                    done += n
-                                    val pct = if (total > 0) (done * 100 / total).toInt() else -1
-                                    if (pct != lastPct) {
-                                        lastPct = pct
-                                        setProgress(workDataOf(KEY_PCT to pct))
-                                        // 通知の進捗も合わせる (失敗しても、ダウンロード自体は続ける)
-                                        if (pct >= 0) runCatching { setForeground(foregroundInfo(app, id, pct)) }
-                                    }
-                                }
-                            }
-                        }
+            runDownloadTransaction(
+                target = target,
+                download = { out ->
+                    downloadAudioToStream(app.api.audioClient, detail.audioUrl, out) { pct ->
+                        setProgress(workDataOf(KEY_PCT to pct))
+                        // 通知の進捗も合わせる (失敗しても、ダウンロード自体は続ける)
+                        if (pct >= 0) runCatching { setForeground(foregroundInfo(app, id, pct)) }
                     }
-                } finally {
-                    onStop.dispose()
-                }
-            }
+                },
+                loadOldPath = { app.db.dao().downloaded(id)?.path },
+                saveToDb = { path -> app.library.addDownload(detail, path) },
+                deletePath = { path -> FileStore.delete(applicationContext, path) },
+            )
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            runCatching { target.out.close() }
-            target.discard()
-            if (e is CancellationException) throw e
-            return if (runAttemptCount < MAX_ATTEMPTS) Result.retry() else Result.failure()
-        }
-        // 保存の確定や記録で失敗したら、書き終えたファイルを残さず、通常の失敗と同じく再試行する
-        val path = try {
-            target.commit()
-        } catch (e: Exception) {
-            target.discard()
-            return if (runAttemptCount < MAX_ATTEMPTS) Result.retry() else Result.failure()
-        }
-        try {
-            // 保存先を変えて取り直したときに、前の場所のファイルが誰にも参照されないまま残らないようにする
-            val oldPath = app.db.dao().downloaded(id)?.path
-            app.library.addDownload(detail, path)
-            if (oldPath != null && oldPath != path) FileStore.delete(applicationContext, oldPath)
-        } catch (e: Exception) {
-            FileStore.delete(applicationContext, path)
-            if (e is CancellationException) throw e
+            // 途中で失敗した書きかけは runDownloadTransaction が片付けている。通常の失敗と同じく再試行する
             return if (runAttemptCount < MAX_ATTEMPTS) Result.retry() else Result.failure()
         }
         return Result.success()
@@ -142,5 +111,111 @@ class DownloadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(c
                 .build()
             WorkManager.getInstance(ctx).enqueueUniqueWork(workName(id), ExistingWorkPolicy.KEEP, req)
         }
+    }
+}
+
+/**
+ * 音声を [url] から [client] で取得して [out] に書き込み、書き込んだバイト数を返す ([out] は閉じない)。
+ *
+ * - HTTP 200 以外 (206 の部分応答や 204 など) は例外にする。全体を取得した音声だけを保存するため。
+ * - 0 バイト、または途中で切れた応答は例外にする (不完全なファイルを確定させないため)。
+ * - 呼び出し元の coroutine がキャンセルされたら、読み込み待ち (ブロック中) の通信もすぐに止め、
+ *   [CancellationException] として抜ける。
+ */
+internal suspend fun downloadAudioToStream(
+    client: OkHttpClient,
+    url: String,
+    out: OutputStream,
+    onProgress: suspend (pct: Int) -> Unit = {},
+): Long = coroutineScope {
+    val call = client.newCall(Request.Builder().url(url).build())
+    val finished = AtomicBoolean(false)
+    // 読み込みはブロックしているので、協調的なキャンセルでは止まらない。キャンセルされた瞬間に別スレッドから通信を止める。
+    val cancelWatcher = launch(Dispatchers.Default, start = CoroutineStart.UNDISPATCHED) {
+        try {
+            awaitCancellation()
+        } finally {
+            if (!finished.get()) call.cancel()
+        }
+    }
+    try {
+        val done = withContext(Dispatchers.IO) {
+            call.execute().use { res ->
+                // 全体の音声は 200 だけ。206 (部分) や 204 を正常な保存として扱わない
+                if (res.code != 200) error("HTTP ${res.code}")
+                val body = res.body
+                val total = body.contentLength()
+                var done = 0L
+                var lastPct = -1
+                val buf = ByteArray(32 * 1024)
+                body.byteStream().use { input ->
+                    while (true) {
+                        ensureActive()
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        out.write(buf, 0, n)
+                        done += n
+                        val pct = if (total > 0) (done * 100 / total).toInt() else -1
+                        if (pct != lastPct) {
+                            lastPct = pct
+                            onProgress(pct)
+                        }
+                    }
+                }
+                if (done <= 0L) error("empty audio")
+                if (total > 0L && done < total) error("incomplete audio: $done/$total")
+                done
+            }
+        }
+        finished.set(true)
+        done
+    } catch (e: IOException) {
+        // キャンセルで通信が止められた結果の例外なら、キャンセルとして伝える (リトライさせない)
+        ensureActive()
+        throw e
+    } finally {
+        cancelWatcher.cancel()
+    }
+}
+
+/**
+ * 音声を [target] に書き込み、保存先を確定して DB を新しいパスへ切り替える。
+ *
+ * 旧ファイルは DB の切り替えが済むまで消さない。そのため、どの段階で失敗・キャンセルしても、前の保存は残る。
+ * 1. ダウンロードして閉じる。キャンセルされていたら確定せず、書きかけを捨てる。
+ * 2. 新しいファイルを不変なパスで確定し、DB を新しいパスへ切り替える。失敗なら新しいファイルだけ消す。
+ * 3. 切り替え後は [NonCancellable] の中で、後始末 (表示名の整理と旧ファイルの削除) だけを行う。パスは変えない。
+ * 戻り値は、有効になった保存先のパス。
+ */
+internal suspend fun runDownloadTransaction(
+    target: FileStore.Target,
+    download: suspend (OutputStream) -> Unit,
+    loadOldPath: suspend () -> String?,
+    saveToDb: suspend (String) -> Unit,
+    deletePath: (String) -> Unit,
+): String {
+    val finalPath = try {
+        target.out.use { download(it) }
+        // out を閉じている間にキャンセルされていたら、確定に進まず書きかけを捨てる
+        coroutineContext.ensureActive()
+        target.commit(false)
+    } catch (e: Throwable) {
+        runCatching { target.discard() }
+        throw e
+    }
+    // ここからは DB 切り替えと後始末を中断不可で行う。
+    // saveToDb が DB に反映された直後に親がキャンセルされても、新ファイルを誤って消さないため。
+    return withContext(NonCancellable) {
+        val oldPath = try {
+            loadOldPath().also { saveToDb(finalPath) }
+        } catch (e: Throwable) {
+            // 旧ファイルには一切触れていないので、新ファイルだけ消せば旧 DB と旧ファイルが無傷で残る
+            runCatching { deletePath(finalPath) }
+            throw e
+        }
+        // 旧ファイルは DB から読んだ旧パス (URI) だけを消す。同名の別行には触れない
+        if (oldPath != null && oldPath != finalPath) runCatching { deletePath(oldPath) }
+        runCatching { target.finalizeReplacement() }
+        finalPath
     }
 }
