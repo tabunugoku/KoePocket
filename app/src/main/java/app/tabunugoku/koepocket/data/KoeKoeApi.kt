@@ -7,8 +7,10 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.Cache
 import okhttp3.CacheControl
+import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import java.io.File
 import java.io.IOException
 import java.net.URLEncoder
@@ -34,13 +36,60 @@ class KoeKoeApi(
     /** 音声の取得 (ダウンロード・再生) 用。音声を HTTP キャッシュに書き込まず、一覧や詳細のキャッシュを押し出さない。 */
     val audioClient: OkHttpClient = client.newBuilder()
         .cache(null)
-        // リダイレクト先も含め、すべての通信先が信頼できる音声の取得先であることを確かめる
+        // リダイレクトは OkHttp に任せず自前で辿り、どの先にも接続する前に信頼できるか確かめる
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .addInterceptor { chain -> followAudioRedirects(chain) }
+        // 多層防御: 実際に接続する直前にも、同じ確認をする
         .addNetworkInterceptor { chain ->
-            val url = chain.request().url.toString()
-            if (!isTrustedAudioUrl(url)) throw IOException("untrusted audio host")
+            if (!isTrustedAudioUrl(chain.request().url.toString())) throw IOException("untrusted audio host")
             chain.proceed(chain.request())
         }
         .build()
+
+    /**
+     * 音声のリダイレクトを自前で辿る。次の接続の前に行き先を確かめ、信頼できない先へは接続しない。
+     * クロスオリジンでは認証情報を渡さず、303 (および 301/302 の GET/HEAD 以外) はメソッドを GET にする。
+     */
+    private fun followAudioRedirects(chain: Interceptor.Chain): Response {
+        var req = chain.request()
+        if (!isTrustedAudioUrl(req.url.toString())) throw IOException("untrusted audio host")
+        var redirects = 0
+        while (true) {
+            val res = chain.proceed(req)
+            val location = res.header("Location")
+            if (res.code !in REDIRECT_CODES || location == null) return res
+            if (redirects >= MAX_AUDIO_REDIRECTS) {
+                res.close()
+                throw IOException("too many redirects")
+            }
+            val next = req.url.resolve(location)
+            if (next == null) {
+                res.close()
+                throw IOException("invalid redirect location")
+            }
+            if (!isTrustedAudioUrl(next.toString())) {
+                res.close()
+                throw IOException("untrusted audio host")
+            }
+            val toGet = res.code == 303 || (res.code in 301..302 && req.method != "GET" && req.method != "HEAD")
+            // 本文を再送する必要があるのに、一度しか送れない本文なら、追従せず応答をそのまま返す
+            if (!toGet && req.body?.isOneShot() == true) return res
+            redirects++
+
+            val builder = req.newBuilder().url(next)
+            val crossOrigin = req.url.scheme != next.scheme || req.url.host != next.host || req.url.port != next.port
+            if (crossOrigin) builder.removeHeader("Authorization").removeHeader("Cookie")
+            if (toGet) {
+                builder.method("GET", null)
+                    .removeHeader("Content-Type")
+                    .removeHeader("Content-Length")
+                    .removeHeader("Transfer-Encoding")
+            }
+            res.close()
+            req = builder.build()
+        }
+    }
 
     private val gate = Mutex()
     private var last = 0L
@@ -85,6 +134,8 @@ class KoeKoeApi(
     companion object {
         private const val USER_AGENT = "Mozilla/5.0 (Linux; Android 14) KoeKoeViewer/0.1"
         private const val MIN_INTERVAL_MS = 400L
+        private const val MAX_AUDIO_REDIRECTS = 5
+        private val REDIRECT_CODES = setOf(301, 302, 303, 307, 308)
 
         /** [g] は性別の絞り込み (1=女性, 2=男性, 3=カップル)。サイト側では1種類しか指定できない。 */
         fun searchPath(word: String, g: Int? = null) =

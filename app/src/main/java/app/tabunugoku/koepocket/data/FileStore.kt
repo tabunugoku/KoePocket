@@ -13,6 +13,7 @@ import android.provider.MediaStore
 import androidx.documentfile.provider.DocumentFile
 import java.io.File
 import java.io.OutputStream
+import java.util.UUID
 
 /**
  * ダウンロードしたファイルの保存・再生 URI・削除。
@@ -30,13 +31,41 @@ object FileStore {
 
     private val hasMediaStore get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
 
-    private fun safeName(title: String): String {
+    /**
+     * 題名をファイル名に使える長さに切る。文字数 ([MAX_NAME_CHARS]) と UTF-8 のバイト数 ([MAX_NAME_UTF8_BYTES]) の
+     * 両方を超えないようにする。コードポイント単位で切るので、絵文字 (サロゲートペア) などは途中で割らない。
+     */
+    internal fun safeName(title: String): String {
         val s = title.replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "_")
-        // 絵文字などを途中で切らないよう、文字数はコードポイントで数える
-        return if (s.codePointCount(0, s.length) <= MAX_NAME_CHARS) s else s.substring(0, s.offsetByCodePoints(0, MAX_NAME_CHARS))
+        var end = 0
+        var chars = 0
+        var bytes = 0
+        while (end < s.length && chars < MAX_NAME_CHARS) {
+            val cp = s.codePointAt(end)
+            val len = utf8Length(cp)
+            if (bytes + len > MAX_NAME_UTF8_BYTES) break
+            bytes += len
+            chars++
+            end += Character.charCount(cp)
+        }
+        return s.substring(0, end)
+    }
+
+    /** コードポイント [cp] を UTF-8 にしたときのバイト数。 */
+    private fun utf8Length(cp: Int) = when {
+        cp < 0x80 -> 1
+        cp < 0x800 -> 2
+        cp < 0x10000 -> 3
+        else -> 4
     }
 
     private const val MAX_NAME_CHARS = 60
+
+    /**
+     * 題名部分の UTF-8 バイト上限。ID (最大 20 桁) + `_` + 題名 + `.mp3.` + 一意な 32 桁 + `.part` が
+     * ext4 の 255 バイト上限に収まるように決めている (最大 243 バイト)。
+     */
+    private const val MAX_NAME_UTF8_BYTES = 180
 
     /** 書きかけのファイルにつける拡張子 (SAF・アプリ専用フォルダ)。完了時に .mp3 へ改名する。 */
     private const val PART_EXT = ".part"
@@ -44,8 +73,21 @@ object FileStore {
     /** MediaStore で書き込み中のファイルにつける名前の印。確定時に外す。 */
     private const val TMP_SUFFIX = ".tmp"
 
-    /** 書き込み先。書き終えたら [commit] (保存先の最終的なパス/URI を返す)、失敗したら [discard] を呼ぶ。 */
-    class Target(val out: OutputStream, val commit: () -> String, val discard: () -> Unit)
+    /**
+     * 書き込み先。書き終えたら [commit] (保存先の最終的なパス/URI を返す)、失敗したら [discard] を呼ぶ。
+     *
+     * [commit] に `false` を渡すと、同名の前のファイルには触れず、新しいファイルを不変な最終パスで確定する
+     * (DB がまだ前のファイルを指している間に消さないため)。返したパスは DB 更新後に改名しない。
+     * [finalizeReplacement] は DB 更新後に、パスや URI を変えずに行う後始末 (MediaStore の表示名整理など) 専用。
+     */
+    class Target(
+        val out: OutputStream,
+        val commit: (replacePrevious: Boolean) -> String,
+        val discard: () -> Unit,
+        val finalizeReplacement: () -> Unit = {},
+    ) {
+        fun commit(): String = commit.invoke(true)
+    }
 
     fun open(ctx: Context, settings: AppSettings, id: Long, title: String): Target {
         val base = "${id}_${safeName(title)}"
@@ -54,11 +96,14 @@ object FileStore {
         return openInAppDir(ctx, base)
     }
 
+    /** 試行ごとに一意な印。同じ投稿を取り直しても、前の試行の書きかけ (DB が参照しうる) を壊さないため。 */
+    private fun uniqueTag() = UUID.randomUUID().toString().replace("-", "")
+
     private fun openInTree(ctx: Context, tree: String, base: String): Target? {
         val dir = runCatching { DocumentFile.fromTreeUri(ctx, Uri.parse(tree)) }.getOrNull()
         if (dir == null || !dir.canWrite()) return null
-        dir.findFile("$base$PART_EXT")?.delete()
-        val doc = dir.createFile("application/octet-stream", base + PART_EXT) ?: return null
+        val tag = uniqueTag()
+        val doc = dir.createFile("application/octet-stream", "$base.$tag$PART_EXT") ?: return null
         val out = runCatching { ctx.contentResolver.openOutputStream(doc.uri) }.getOrNull()
         if (out == null) {
             // 書き込めないなら、作った書きかけのファイルを残さない
@@ -67,10 +112,16 @@ object FileStore {
         }
         return Target(
             out,
-            commit = {
-                dir.findFile("$base.mp3")?.delete()
+            commit = { replacePrevious ->
                 // 改名できなければ .part のまま残す (再生はできる)。renameTo は成功すると doc.uri を新しい URI に更新する
-                doc.renameTo("$base.mp3")
+                if (replacePrevious) {
+                    dir.findFile("$base.mp3")?.delete()
+                    doc.renameTo("$base.mp3")
+                } else {
+                    // 旧ファイルは消さない。同名が残っていれば一意な名前で確定し、DB 更新後には改名しない
+                    val name = if (dir.findFile("$base.mp3") == null) "$base.mp3" else "$base.$tag.mp3"
+                    doc.renameTo(name)
+                }
                 doc.uri.toString()
             },
             discard = { doc.delete() },
@@ -85,7 +136,7 @@ object FileStore {
         // 書き込み中は別名にしておく。同名の前のファイルは、書き終えて確定するときに入れ替える
         // (先に消すと、取り直しに失敗したとき保存済みの記録だけが残ってしまう)
         val values = ContentValues().apply {
-            put(MediaStore.Audio.Media.DISPLAY_NAME, "$base$TMP_SUFFIX.mp3")
+            put(MediaStore.Audio.Media.DISPLAY_NAME, "$base.${uniqueTag()}$TMP_SUFFIX.mp3")
             put(MediaStore.Audio.Media.MIME_TYPE, "audio/mpeg")
             put(MediaStore.Audio.Media.RELATIVE_PATH, relative)
             put(MediaStore.Audio.Media.IS_PENDING, 1)
@@ -97,39 +148,76 @@ object FileStore {
             runCatching { resolver.delete(uri, null, null) }
             return null
         }
+        // 同名の前のファイルを消して、正式な名前にする。ここの失敗は無視する (別名のままでも再生はできる)。
+        // 今回作った行 (uri) は消さないように除外する
+        // DB 更新後の後始末: URI は変えず、表示名だけを整える。同名の行を一括で消すことはしない
+        // (再試行で別の Worker が作った、同じ表示名の新しい行を消さないため。旧ファイルは DB の旧 URI でだけ消す)
+        val rename: () -> Unit = {
+            runCatching {
+                resolver.update(uri, ContentValues().apply { put(MediaStore.Audio.Media.DISPLAY_NAME, "$base.mp3") }, null, null)
+            }
+        }
+        // 互換用 (commit(true) のみ): 同名の前の行を消してから、正式な名前にする
+        val replaceSameName: () -> Unit = {
+            runCatching {
+                resolver.delete(
+                    collection,
+                    "${MediaStore.Audio.Media.DISPLAY_NAME} = ? AND ${MediaStore.Audio.Media.RELATIVE_PATH} = ? AND ${MediaStore.Audio.Media._ID} != ?",
+                    arrayOf("$base.mp3", relative, ContentUris.parseId(uri).toString()),
+                )
+            }
+            rename()
+        }
         Target(
             out,
-            commit = {
+            commit = { replacePrevious ->
                 // 更新できないと端末の音楽に出ず再生もできないので、失敗として扱う (呼び出し側で discard される)
                 val updated = resolver.update(uri, ContentValues().apply { put(MediaStore.Audio.Media.IS_PENDING, 0) }, null, null)
                 check(updated > 0) { "IS_PENDING update failed" }
-                // 同名の前のファイルを消して、正式な名前にする。ここの失敗は無視する (別名のままでも再生はできる)
-                runCatching {
-                    resolver.delete(
-                        collection,
-                        "${MediaStore.Audio.Media.DISPLAY_NAME} = ? AND ${MediaStore.Audio.Media.RELATIVE_PATH} = ?",
-                        arrayOf("$base.mp3", relative),
-                    )
-                    resolver.update(uri, ContentValues().apply { put(MediaStore.Audio.Media.DISPLAY_NAME, "$base.mp3") }, null, null)
-                }
+                if (replacePrevious) replaceSameName()
                 uri.toString()
             },
             discard = { runCatching { resolver.delete(uri, null, null) } },
+            finalizeReplacement = rename,
         )
     }.getOrNull()
 
     private fun openInAppDir(ctx: Context, base: String): Target {
         val dir = ctx.getExternalFilesDir(Environment.DIRECTORY_MUSIC) ?: ctx.filesDir
-        val part = File(dir, "$base.mp3$PART_EXT")
+        return appDirTarget(dir, base)
+    }
+
+    /** アプリ専用フォルダ [dir] に、書きかけ (試行ごとに一意な .part) として書き込む [Target]。 */
+    internal fun appDirTarget(dir: File, base: String): Target {
+        val (tag, part) = newPartFile(dir, base)
         val file = File(dir, "$base.mp3")
         return Target(
             part.outputStream(),
-            commit = {
-                file.delete()
-                if (part.renameTo(file)) file.absolutePath else part.absolutePath
+            commit = { replacePrevious ->
+                if (replacePrevious) {
+                    // 互換用: 同名の前のファイルを消してから、書き終えたファイルを正式な名前にする
+                    file.delete()
+                    if (part.renameTo(file)) file.absolutePath else part.absolutePath
+                } else if (!file.exists() && part.renameTo(file)) {
+                    // 初回: 旧ファイルは無いので、正式な名前で確定する
+                    file.absolutePath
+                } else {
+                    // 再ダウンロード: 旧ファイルは消さず、一意な名前で確定する。DB 更新後には改名しない
+                    val unique = File(dir, "$base.$tag.mp3")
+                    if (!unique.exists() && part.renameTo(unique)) unique.absolutePath else part.absolutePath
+                }
             },
             discard = { part.delete() },
         )
+    }
+
+    /** 既存の書きかけを上書きしないよう、新しく作れた一時ファイルだけを返す。 */
+    private fun newPartFile(dir: File, base: String): Pair<String, File> {
+        while (true) {
+            val tag = uniqueTag()
+            val f = File(dir, "$base.mp3.$tag$PART_EXT")
+            if (f.createNewFile()) return tag to f
+        }
     }
 
     /** 初回起動時に Music/KoePocket を作る (できなければ最初のダウンロード時に自動で作られる)。 */
