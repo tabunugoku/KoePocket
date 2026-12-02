@@ -79,7 +79,6 @@
     <string name="folder_filter_clear">フォルダの絞り込みを解除</string>
     <string name="title_filter_hint">タイトルで絞り込み</string>
     <string name="no_match">該当する項目がありません</string>
-    <string name="removed_mark">【削除済み】%1$s</string>
     <string name="confirm_title">%2$d件の%1$s</string>
     <string name="confirm_body">選択した項目に対して実行します。よろしいですか？</string>
     <string name="folder_filter_title">フォルダで絞り込み</string>
@@ -162,4 +161,11 @@
     <plurals name="ago_years">
         <item quantity="other">%1$d年前</item>
     </plurals>
+    <string name="set_section_storage">保存とライブラリ</string>
+    <string name="set_section_privacy">プライバシーと表示</string>
+    <string name="set_section_about">アプリ情報</string>
+    <string name="empty_list">投稿が見つかりませんでした</string>
+    <string name="comments_empty">コメントはまだありません</string>
+    <string name="removed_badge">削除済み</string>
+    <string name="search_empty_hint">キーワードや投稿者名を入力し、必要に応じて性別で絞り込めます</string>
 </resources>

@@ -13,12 +13,14 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.outlined.Inbox
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -28,8 +30,24 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import app.tabunugoku.koepocket.KoeKoeApp
 import app.tabunugoku.koepocket.data.FileStore
 import app.tabunugoku.koepocket.data.Folder
@@ -41,7 +59,10 @@ import kotlinx.coroutines.withContext
 private data class LibItem(
     val id: Long,
     val title: String,
+    /** 投稿者 · コメ数 (無いときは空)。 */
     val subtitle: String,
+    /** 再生時間の表示 (右端に固定する。無いときは空)。 */
+    val durationText: String,
     val addedAt: Long,
     val folderId: Long?,
     val gender: String?,
@@ -49,13 +70,15 @@ private data class LibItem(
     val removed: Boolean,
 )
 
-/** ホーム・検索の一覧に合わせて「投稿者・再生時間・コメント数」を並べる。 */
-private fun subtitleOf(ctx: Context, author: String?, duration: String?, comments: Int?, fallback: String = ""): String =
+/** 一覧の 2 行目: 「投稿者 · コメN」。再生時間は右端に別に出す。 */
+private fun subtitleOf(ctx: Context, author: String?, comments: Int?, fallback: String = ""): String =
     listOfNotNull(
         author?.takeIf { it.isNotBlank() },
-        duration?.takeIf { it.isNotBlank() }?.let { SiteText.duration(ctx, it) },
         comments?.let { ctx.getString(R.string.comments_short, it) },
-    ).joinToString("・").ifEmpty { fallback }
+    ).joinToString(" · ").ifEmpty { fallback }
+
+private fun durationOf(ctx: Context, duration: String?): String =
+    duration?.takeIf { it.isNotBlank() }?.let { SiteText.duration(ctx, it) }.orEmpty()
 
 private enum class LibSort(@StringRes val labelRes: Int) {
     NEWEST(R.string.sort_newest), OLDEST(R.string.sort_oldest), TITLE(R.string.sort_title)
@@ -76,7 +99,10 @@ fun FavoritesScreen(app: KoeKoeApp, onOpen: (Long) -> Unit, modifier: Modifier =
         app = app,
         title = stringResource(R.string.tab_favorites),
         items = favs.map {
-            LibItem(it.id, it.title, subtitleOf(ctx, it.author, it.duration, it.commentCount), it.addedAt, it.folderId, it.gender, it.removed)
+            LibItem(
+                it.id, it.title, subtitleOf(ctx, it.author, it.commentCount), durationOf(ctx, it.duration),
+                it.addedAt, it.folderId, it.gender, it.removed,
+            )
         },
         emptyText = stringResource(R.string.fav_empty),
         deleteLabel = stringResource(R.string.fav_remove),
@@ -101,7 +127,12 @@ fun DownloadsScreen(app: KoeKoeApp, onOpen: (Long) -> Unit, modifier: Modifier =
         app = app,
         title = stringResource(R.string.tab_downloads),
         items = list.map {
-            LibItem(it.id, it.title, subtitleOf(ctx, it.author, it.duration, it.commentCount, res.getString(R.string.offline_playable)), it.addedAt, it.folderId, it.gender, it.removed)
+            LibItem(
+                it.id, it.title,
+                subtitleOf(ctx, it.author, it.commentCount, res.getString(R.string.offline_playable)),
+                durationOf(ctx, it.duration),
+                it.addedAt, it.folderId, it.gender, it.removed,
+            )
         },
         emptyText = stringResource(R.string.dl_empty),
         deleteLabel = stringResource(R.string.dl_delete),
@@ -160,6 +191,11 @@ private fun LibraryScreen(
     val selecting = selected.isNotEmpty()
     val listState = rememberLazyListState()
     ScrollToTopOnReselect(route, listState)
+    // 履歴の一覧も、タブの再タップで先頭へ戻す
+    val historyScroll = rememberScrollState()
+    ScrollToTopOnReselect(route, historyScroll)
+    // 複数選択中の戻る操作は、画面を離れずに選択だけ解除する
+    BackHandler(enabled = selected.isNotEmpty()) { selected = emptySet() }
     val allLabel = stringResource(R.string.all)
     val noneLabel = stringResource(R.string.uncategorized)
 
@@ -188,9 +224,10 @@ private fun LibraryScreen(
     // 他の操作で消えた項目や、絞り込みで見えなくなった項目が選択に残らないようにする (削除・移動は見えている項目だけに効く)
     LaunchedEffect(shown) { selected = selected.intersect(shown.map { it.id }.toSet()) }
 
-    Column(modifier.fillMaxSize()) {
+    Column(modifier.fillMaxSize().imePadding()) {
         TopAppBar(
-            title = { Text(if (selecting) stringResource(R.string.selecting_count, selected.size) else "$title (${items.size})") },
+            windowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
+            title = { Text(if (selecting) stringResource(R.string.selecting_count, selected.size) else "$title (${items.size})", maxLines = 1, overflow = TextOverflow.Ellipsis) },
             navigationIcon = {
                 if (selecting) IconButton(onClick = { selected = emptySet() }) { Icon(Icons.Filled.Close, stringResource(R.string.sel_clear)) }
             },
@@ -198,7 +235,9 @@ private fun LibraryScreen(
                 if (selecting) {
                     IconButton(onClick = { selected = shown.map { it.id }.toSet() }) { Icon(Icons.Filled.SelectAll, stringResource(R.string.sel_all)) }
                     IconButton(onClick = { moveDialog = true }) { Icon(Icons.Filled.FolderOpen, stringResource(R.string.move_to_folder)) }
-                    IconButton(onClick = { confirmDelete = true }) { Icon(Icons.Filled.Delete, deleteLabel) }
+                    IconButton(onClick = { confirmDelete = true }) {
+                        Icon(Icons.Filled.Delete, deleteLabel, tint = MaterialTheme.colorScheme.error)
+                    }
                 } else {
                     IconButton(onClick = { searching = !searching; if (!searching) query = "" }) {
                         Icon(Icons.Filled.Search, stringResource(R.string.filter))
@@ -218,7 +257,15 @@ private fun LibraryScreen(
                     }
                 }
             },
-            colors = brandBarColors(),
+            // 複数選択中は、通常の面と区別できるよう二次コンテナの色にする
+            colors = if (selecting) {
+                TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                    titleContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    navigationIconContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    actionIconContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                )
+            } else brandBarColors(),
         )
 
         // フォルダが多くてもチップが並びきらないよう、1つのボタンから選択シート (検索つき) を開く
@@ -228,41 +275,52 @@ private fun LibraryScreen(
                 FOLDER_NONE -> noneLabel
                 else -> folderNames[folderFilter] ?: allLabel
             }
-            Row(Modifier.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                 FilterChip(
                     selected = folderFilter != FOLDER_ALL,
                     onClick = { filterSheet = true },
                     leadingIcon = { Icon(Icons.Filled.Folder, null, Modifier.size(18.dp)) },
-                    label = { Text(stringResource(R.string.folder_chip, currentLabel)) },
-                    trailingIcon = {
-                        if (folderFilter != FOLDER_ALL) {
-                            Icon(Icons.Filled.Close, stringResource(R.string.folder_filter_clear), Modifier.size(18.dp).clickable { folderFilter = FOLDER_ALL })
-                        } else {
-                            Icon(Icons.Filled.ArrowDropDown, null, Modifier.size(18.dp))
-                        }
+                    modifier = Modifier.weight(1f, fill = false),
+                    label = {
+                        Text(
+                            stringResource(R.string.folder_chip, currentLabel),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     },
+                    trailingIcon = if (folderFilter == FOLDER_ALL) {
+                        { Icon(Icons.Filled.ArrowDropDown, null, Modifier.size(18.dp)) }
+                    } else null,
                 )
-                Spacer(Modifier.width(8.dp))
-                Text(pluralStringResource(R.plurals.items_count, shown.size, shown.size), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                // 絞り込みの解除は、指で押しやすい 48dp の領域にする
+                if (folderFilter != FOLDER_ALL) IconButton(onClick = { folderFilter = FOLDER_ALL }) {
+                    Icon(Icons.Filled.Close, stringResource(R.string.folder_filter_clear))
+                }
+                Spacer(Modifier.weight(1f))
+                Text(
+                    pluralStringResource(R.plurals.items_count, shown.size, shown.size),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
 
         if (searching && !selecting) {
-            OutlinedTextField(
+            M3SearchField(
                 value = query,
                 onValueChange = { query = it },
-                placeholder = { Text(stringResource(R.string.title_filter_hint)) },
-                singleLine = true,
+                placeholder = stringResource(R.string.title_filter_hint),
+                onClear = { query = "" },
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(onSearch = {
                     if (query.isNotBlank()) hist = history.add(historyScope, query)
                     keyboard?.hide()
                 }),
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
             )
         }
         if (searching && !selecting && query.isBlank() && hist.isNotEmpty()) {
-            Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())) {
+            Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(historyScroll)) {
                 HistoryList(
                     history = hist,
                     onPick = { query = it },
@@ -271,45 +329,97 @@ private fun LibraryScreen(
                 )
             }
         } else if (shown.isEmpty()) {
-            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                Text(if (items.isEmpty()) emptyText else stringResource(R.string.no_match))
+            Column(
+                Modifier.weight(1f).fillMaxWidth().padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Icon(Icons.Outlined.Inbox, null, Modifier.size(48.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    if (items.isEmpty()) emptyText else stringResource(R.string.no_match),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                )
             }
         } else {
             LazyColumn(Modifier.weight(1f), state = listState) {
                 items(shown, key = { it.id }) { item ->
                     val isSel = item.id in selected
                     val folderName = item.folderId?.let { folderNames[it] }
-                    ListItem(
-                        headlineContent = { Text(item.title, maxLines = 2) },
-                        supportingContent = {
-                            val base = if (folderName != null) "${item.subtitle}・$folderName" else item.subtitle
-                            if (item.removed) {
-                                Text(stringResource(R.string.removed_mark, base), color = MaterialTheme.colorScheme.tertiary)
-                            } else {
-                                Text(base)
-                            }
-                        },
-                        leadingContent = {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                if (selecting) {
-                                    Checkbox(checked = isSel, onCheckedChange = null)
-                                    Spacer(Modifier.width(4.dp))
+                    // 選択中の行は、角を丸めた二次コンテナの面で強調する
+                    Surface(
+                        color = if (isSel) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = if (isSel) 8.dp else 0.dp),
+                    ) {
+                        ListItem(
+                            headlineContent = { Text(item.title, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+                            supportingContent = {
+                                val base = listOfNotNull(item.subtitle.ifEmpty { null }, folderName).joinToString(" · ")
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    if (item.removed) {
+                                        Surface(color = MaterialTheme.colorScheme.errorContainer, shape = RoundedCornerShape(4.dp)) {
+                                            Text(
+                                                stringResource(R.string.removed_badge),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                                fontWeight = FontWeight.SemiBold,
+                                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+                                            )
+                                        }
+                                        Spacer(Modifier.width(6.dp))
+                                    }
+                                    Text(
+                                        base,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false),
+                                    )
                                 }
-                                GenderBadge(item.gender)
-                            }
-                        },
-                        colors = ListItemDefaults.colors(
-                            containerColor = if (isSel) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
-                        ),
-                        modifier = Modifier.combinedClickable(
-                            onClick = {
-                                if (selecting) selected = if (isSel) selected - item.id else selected + item.id
-                                else onOpen(item.id)
                             },
-                            onLongClick = { selected = selected + item.id },
-                        ),
+                            leadingContent = {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    if (selecting) {
+                                        Checkbox(checked = isSel, onCheckedChange = null)
+                                        Spacer(Modifier.width(4.dp))
+                                    }
+                                    GenderBadge(item.gender)
+                                }
+                            },
+                            trailingContent = if (item.durationText.isNotEmpty()) {
+                                {
+                                    Text(
+                                        item.durationText,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                }
+                            } else null,
+                            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                            modifier = Modifier.semantics {
+                                // 複数選択中は、TalkBack に チェックボックスとして選択状態を読ませる
+                                if (selecting) {
+                                    role = Role.Checkbox
+                                    toggleableState = ToggleableState(isSel)
+                                }
+                            }.combinedClickable(
+                                onClick = {
+                                    if (selecting) selected = if (isSel) selected - item.id else selected + item.id
+                                    else onOpen(item.id)
+                                },
+                                onLongClick = { selected = selected + item.id },
+                            ),
+                        )
+                    }
+                    // 選択中の行の下には区切り線を出さない
+                    if (!isSel) HorizontalDivider(
+                        modifier = Modifier.padding(start = 68.dp, end = 16.dp),
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
                     )
-                    HorizontalDivider()
                 }
             }
         }
@@ -321,7 +431,10 @@ private fun LibraryScreen(
             title = { Text(stringResource(R.string.confirm_title, deleteLabel, selected.size)) },
             text = { Text(stringResource(R.string.confirm_body)) },
             confirmButton = {
-                TextButton(onClick = { onDelete(selected); selected = emptySet(); confirmDelete = false }) { Text(stringResource(R.string.run)) }
+                TextButton(
+                    onClick = { onDelete(selected); selected = emptySet(); confirmDelete = false },
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                ) { Text(stringResource(R.string.run)) }
             },
             dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text(stringResource(R.string.cancel)) } },
         )
@@ -415,24 +528,29 @@ private fun FolderSheet(
         entries.filter { it.special || q.isEmpty() || it.label.contains(q, ignoreCase = true) }
     }
     val folderCount = entries.count { !it.special }
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        contentWindowInsets = { WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom) },
+    ) {
         SheetSystemBars()
         Column(Modifier.fillMaxHeight(0.8f).padding(horizontal = 16.dp)) {
             Text(title, style = MaterialTheme.typography.titleMedium)
             if (note != null) Text(note, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 4.dp))
             if (folderCount >= SEARCH_FOLDERS_FROM) {
-                OutlinedTextField(
+                M3SearchField(
                     value = query,
                     onValueChange = { query = it },
-                    placeholder = { Text(stringResource(R.string.folder_search_hint, folderCount)) },
-                    singleLine = true,
-                    leadingIcon = { Icon(Icons.Filled.Search, null) },
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                    placeholder = stringResource(R.string.folder_search_hint, folderCount),
+                    onClear = { query = "" },
+                    modifier = Modifier.padding(vertical = 8.dp),
                 )
             }
-            LazyColumn(Modifier.weight(1f), contentPadding = WindowInsets.navigationBars.asPaddingValues()) {
+            // 下端の余白はシート側が処理する (二重に足さない)
+            LazyColumn(Modifier.weight(1f)) {
                 items(shown, key = { it.id }) { e ->
                     ListItem(
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                         headlineContent = { Text(e.label) },
                         leadingContent = { Icon(e.icon, null, tint = MaterialTheme.colorScheme.primary) },
                         trailingContent = {
@@ -487,9 +605,16 @@ private fun ManageFoldersDialog(
                 folders.forEach { f ->
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Filled.Folder, null, tint = MaterialTheme.colorScheme.primary)
-                        Text(f.name, modifier = Modifier.weight(1f).padding(horizontal = 12.dp), maxLines = 1)
+                        Text(
+                            f.name,
+                            modifier = Modifier.weight(1f).padding(horizontal = 12.dp),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                         IconButton(onClick = { renaming = f }) { Icon(Icons.Filled.Edit, stringResource(R.string.rename)) }
-                        IconButton(onClick = { deleting = f }) { Icon(Icons.Filled.Delete, stringResource(R.string.delete_folder)) }
+                        IconButton(onClick = { deleting = f }) {
+                            Icon(Icons.Filled.Delete, stringResource(R.string.delete_folder), tint = MaterialTheme.colorScheme.error)
+                        }
                     }
                 }
                 MoveRow(stringResource(R.string.new_folder), Icons.Filled.CreateNewFolder) { creating = true }
@@ -504,7 +629,12 @@ private fun ManageFoldersDialog(
             onDismissRequest = { deleting = null },
             title = { Text(stringResource(R.string.delete_folder_title, f.name)) },
             text = { Text(stringResource(R.string.delete_folder_body)) },
-            confirmButton = { TextButton(onClick = { onDelete(f.id); deleting = null }) { Text(stringResource(R.string.delete)) } },
+            confirmButton = {
+                TextButton(
+                    onClick = { onDelete(f.id); deleting = null },
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                ) { Text(stringResource(R.string.delete)) }
+            },
             dismissButton = { TextButton(onClick = { deleting = null }) { Text(stringResource(R.string.cancel)) } },
         )
     }

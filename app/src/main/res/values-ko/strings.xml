@@ -78,7 +78,6 @@
     <string name="folder_filter_clear">폴더 필터 해제</string>
     <string name="title_filter_hint">제목으로 필터</string>
     <string name="no_match">일치하는 항목이 없습니다</string>
-    <string name="removed_mark">[삭제됨] %1$s</string>
     <string name="confirm_title">%1$s (%2$d개)</string>
     <string name="confirm_body">선택한 항목에 적용합니다. 계속할까요?</string>
     <string name="folder_filter_title">폴더로 필터</string>
@@ -161,4 +160,11 @@
     <plurals name="ago_years">
         <item quantity="other">%1$d년 전</item>
     </plurals>
+    <string name="set_section_storage">저장 및 라이브러리</string>
+    <string name="set_section_privacy">개인정보 및 표시</string>
+    <string name="set_section_about">앱 정보</string>
+    <string name="empty_list">게시물을 찾을 수 없습니다</string>
+    <string name="comments_empty">댓글이 아직 없습니다</string>
+    <string name="removed_badge">삭제됨</string>
+    <string name="search_empty_hint">키워드나 작성자 이름을 입력하고 필요하면 성별로 필터링하세요</string>
 </resources>
