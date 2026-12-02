@@ -45,7 +45,7 @@ class DownloadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(c
                 try {
                     call.execute().use { res ->
                         if (!res.isSuccessful) error("HTTP ${res.code}")
-                        val body = res.body ?: error("empty body")
+                        val body = res.body
                         val total = body.contentLength()
                         var done = 0L
                         var lastPct = -1

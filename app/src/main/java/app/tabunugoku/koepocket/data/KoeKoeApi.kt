@@ -22,6 +22,7 @@ class KoeKoeApi(
     // テストで差し替えられるようにしている
     private val baseUrl: String = KoeKoeParser.BASE,
     private val minIntervalMs: Long = MIN_INTERVAL_MS,
+    private val isTrustedAudioUrl: (String) -> Boolean = KoeKoeParser::isTrustedAudioUrl,
 ) {
     val client: OkHttpClient = OkHttpClient.Builder()
         .cache(Cache(File(cacheDir, "http"), 20L * 1024 * 1024))
@@ -36,7 +37,7 @@ class KoeKoeApi(
         // リダイレクト先も含め、すべての通信先が信頼できる音声の取得先であることを確かめる
         .addNetworkInterceptor { chain ->
             val url = chain.request().url.toString()
-            if (!KoeKoeParser.isTrustedAudioUrl(url)) throw IOException("untrusted audio host")
+            if (!isTrustedAudioUrl(url)) throw IOException("untrusted audio host")
             chain.proceed(chain.request())
         }
         .build()
@@ -53,7 +54,7 @@ class KoeKoeApi(
                     // 投稿が削除されたページは 404 (または 410) になる
                     if (res.code == 404 || res.code == 410) throw NotFoundException()
                     if (!res.isSuccessful) error("HTTP ${res.code}")
-                    (res.body ?: error("empty body")).string()
+                    res.body.string()
                 }
             } finally {
                 last = System.currentTimeMillis()
