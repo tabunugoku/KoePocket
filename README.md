@@ -1,5 +1,10 @@
 # KoePocket
 
+[![Latest release](https://img.shields.io/github/v/release/tabunugoku/KoePocket)](https://github.com/tabunugoku/KoePocket/releases/latest)
+[![CI on main](https://img.shields.io/github/actions/workflow/status/tabunugoku/KoePocket/test.yml?branch=main&label=CI)](https://github.com/tabunugoku/KoePocket/actions/workflows/test.yml?query=branch%3Amain)
+[![Android 8.0+](https://img.shields.io/badge/Android-8.0%2B-3DDC84)](#installation-and-updates)
+[![License](https://img.shields.io/github/license/tabunugoku/KoePocket)](LICENSE)
+
 An unofficial, personal-use Android viewer for the voice board [Koe-Koe](https://koe-koe.com).
 Browse, search and play posts, manage favorites and folders, and save audio. It is not affiliated with Koe-Koe's operators or its posters.
 
@@ -124,6 +129,11 @@ This project is released under the [MIT License](LICENSE).
 <summary>日本語 (Japanese)</summary>
 
 # KoePocket
+
+[![最新リリース](https://img.shields.io/github/v/release/tabunugoku/KoePocket)](https://github.com/tabunugoku/KoePocket/releases/latest)
+[![main ブランチの CI](https://img.shields.io/github/actions/workflow/status/tabunugoku/KoePocket/test.yml?branch=main&label=CI)](https://github.com/tabunugoku/KoePocket/actions/workflows/test.yml?query=branch%3Amain)
+[![Android 8.0+](https://img.shields.io/badge/Android-8.0%2B-3DDC84)](#インストールと更新)
+[![ライセンス](https://img.shields.io/github/license/tabunugoku/KoePocket)](LICENSE)
 
 音声掲示板 [Koe-Koe](https://koe-koe.com) を Android で閲覧するための、個人利用向けの非公式ビューアです。
 一覧・検索・再生、お気に入りとフォルダ管理、音声の保存ができます。Koe-Koe の運営者・投稿者とは無関係です。
